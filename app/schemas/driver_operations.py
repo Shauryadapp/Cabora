@@ -1,0 +1,41 @@
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class DriverLocationRequest(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+
+
+class DriverLocationResponse(BaseModel):
+    driver_id: int
+    latitude: float
+    longitude: float
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class DriverOnlineResponse(BaseModel):
+    driver_id: int
+    is_online: bool
+    message: str
+
+
+class AvailableRideResponse(BaseModel):
+    id: int
+    category_id: int
+    pickup_address: str
+    pickup_latitude: float
+    pickup_longitude: float
+    dropoff_address: str
+    estimated_distance_km: float
+    estimated_duration_minutes: float
+    estimated_fare: float
+    payment_method: str
+    created_at: datetime
+    distance_from_driver_km: float
+
+    model_config = ConfigDict(from_attributes=True)
