@@ -1,4 +1,4 @@
-# Taxi App Backend
+# Cabora App Backend
 
 A ride-hailing backend API built with Python and FastAPI.
 
