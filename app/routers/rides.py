@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import BackgroundTasks
+
 
 from app.database import get_db
 from app.models.ride import Ride
@@ -21,6 +23,7 @@ from app.services.realtime import ride_connection_manager
 from app.models.driver import Driver
 from app.models.driver_location import DriverLocation
 from app.models.vehicle import Vehicle
+from app.services.ride_dispatch import dispatch_ride_request
 
 router = APIRouter(prefix="/rides", tags=["Rides"])
 
@@ -107,6 +110,7 @@ async def estimate_fare(
 )
 async def create_ride(
     data: RideCreateRequest,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -140,6 +144,8 @@ async def create_ride(
     db.add(ride)
     await db.commit()
     await db.refresh(ride)
+    
+    background_tasks.add_task(dispatch_ride_request, ride.id)
 
     return ride
 
