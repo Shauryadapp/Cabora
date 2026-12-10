@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from firebase_admin import messaging
+from firebase_admin.exceptions import FirebaseError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,9 +15,6 @@ from app.schemas.notification import (
     DeviceTokenRegisterRequest,
     DeviceTokenResponse,
 )
-
-from firebase_admin.exceptions import FirebaseError
-
 from app.services.firebase import initialize_firebase
 from app.services.push_notifications import send_push_notification
 
@@ -63,8 +62,6 @@ async def register_device_token(
         db.add(device_token)
 
     else:
-        # A device may sign in with a different account.
-        # Reassign its token to the currently authenticated user.
         device_token.user_id = current_user.id
         device_token.platform = data.platform
         device_token.is_active = True
@@ -80,17 +77,13 @@ async def register_device_token(
     )
 
 
-
-
 @router.post("/test-push")
 async def test_push_notification(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # Initialize Firebase in the API process.
     initialize_firebase()
 
-    # Get active device tokens for the logged-in user.
     result = await db.execute(
         select(DeviceToken).where(
             DeviceToken.user_id == current_user.id,
@@ -111,6 +104,7 @@ async def test_push_notification(
 
     sent_count = 0
     failed_count = 0
+    tokens_deactivated = 0
     results = []
 
     for device in device_tokens:
@@ -135,6 +129,20 @@ async def test_push_notification(
                 }
             )
 
+        except messaging.UnregisteredError:
+            device.is_active = False
+            failed_count += 1
+            tokens_deactivated += 1
+
+            results.append(
+                {
+                    "device_token_id": device.id,
+                    "status": "failed",
+                    "error": "Device token is unregistered.",
+                    "token_deactivated": True,
+                }
+            )
+
         except FirebaseError as error:
             failed_count += 1
 
@@ -143,12 +151,17 @@ async def test_push_notification(
                     "device_token_id": device.id,
                     "status": "failed",
                     "error": str(error),
+                    "token_deactivated": False,
                 }
             )
+
+    if tokens_deactivated:
+        await db.commit()
 
     return {
         "message": "Push notification test completed.",
         "sent": sent_count,
         "failed": failed_count,
+        "tokens_deactivated": tokens_deactivated,
         "results": results,
     }

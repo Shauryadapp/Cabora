@@ -24,7 +24,7 @@ from app.services.realtime import ride_connection_manager
 
 
 driver_router = APIRouter(
-    prefix="/drivers/me",
+    prefix="/drivers/self",
     tags=["Driver Operations"],
 )
 

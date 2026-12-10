@@ -2,6 +2,7 @@
 import asyncio
 import logging
 
+from firebase_admin import messaging
 from firebase_admin.exceptions import FirebaseError
 from sqlalchemy import select
 
@@ -85,6 +86,7 @@ async def dispatch_ride_request(ride_id: int) -> None:
 
             sent_count = 0
             failed_count = 0
+            tokens_deactivated = 0
 
             for device in device_tokens:
                 driver_id = user_driver_map.get(device.user_id)
@@ -110,18 +112,35 @@ async def dispatch_ride_request(ride_id: int) -> None:
 
                     sent_count += 1
 
+                except messaging.UnregisteredError:
+                    device.is_active = False
+                    failed_count += 1
+                    tokens_deactivated += 1
+
+                    logger.warning(
+                        "Device token %s is unregistered. "
+                        "Deactivating it.",
+                        device.id,
+                    )
+
                 except FirebaseError:
                     failed_count += 1
+
                     logger.exception(
                         "FCM delivery failed for device token %s.",
                         device.id,
                     )
 
+            if tokens_deactivated:
+                await db.commit()
+
             logger.info(
-                "Ride %s dispatch completed. Sent: %s, Failed: %s",
+                "Ride %s dispatch completed. Sent: %s, Failed: %s, "
+                "Tokens deactivated: %s",
                 ride_id,
                 sent_count,
                 failed_count,
+                tokens_deactivated,
             )
 
         except Exception:
