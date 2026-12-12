@@ -10,7 +10,7 @@ from app.models.rating import Rating
 from app.models.ride import Ride
 from app.models.user import User
 from app.routers.auth import get_current_user
-from app.schemas.rating import RatingCreate, RatingResponse
+from app.schemas.ratings import RatingCreate, RatingResponse
 
 
 router = APIRouter(
