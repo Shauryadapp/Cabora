@@ -160,6 +160,17 @@ async def update_vehicle_approval(
                 detail="The driver must be approved before activating the vehicle",
             )
 
+        other_vehicles_result = await db.execute(
+            select(Vehicle).where(
+                Vehicle.driver_id == vehicle.driver_id,
+                Vehicle.id != vehicle.id,
+                Vehicle.is_active.is_(True),
+            )
+        )
+
+        for other_vehicle in other_vehicles_result.scalars().all():
+            other_vehicle.is_active = False
+
     vehicle.is_active = payload.is_active
 
     await db.commit()
