@@ -58,7 +58,7 @@ async def find_nearby_drivers(
     pickup_latitude: float,
     pickup_longitude: float,
     category_id: int,
-    radius_km: float = 5.0,
+    radius_km: float = 20.0,
 ) -> list[dict]:
     """
     Find eligible drivers near a ride's pickup location.

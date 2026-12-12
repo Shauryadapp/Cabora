@@ -3,7 +3,7 @@ import math
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -18,6 +18,7 @@ from app.schemas.driver_operations import (
     DriverLocationRequest,
     DriverLocationResponse,
     DriverOnlineResponse,
+    DriverRideHistoryResponse,
 )
 from app.schemas.ride import RideResponse
 from app.services.realtime import ride_connection_manager
@@ -75,6 +76,31 @@ async def get_driver(
     return driver
 
 
+async def get_driver_for_read(
+    user: User,
+    db: AsyncSession,
+) -> Driver:
+    if user.role != "driver":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only driver accounts can access this endpoint.",
+        )
+
+    result = await db.execute(
+        select(Driver).where(Driver.user_id == user.id)
+    )
+    driver = result.scalar_one_or_none()
+
+    if driver is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Driver profile not found.",
+        )
+
+    return driver
+
+
+
 async def get_active_vehicle(
     driver_id: int,
     db: AsyncSession,
@@ -85,15 +111,22 @@ async def get_active_vehicle(
             Vehicle.is_active.is_(True),
         )
     )
-    vehicle = result.scalar_one_or_none()
+    vehicles = result.scalars().all()
 
-    if vehicle is None:
+    if not vehicles:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You need an approved active vehicle.",
         )
 
-    return vehicle
+    if len(vehicles) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Multiple active vehicles found. Please contact support to resolve your vehicle selection.",
+        )
+
+    return vehicles[0]
+
 
 
 def calculate_distance_km(
@@ -120,6 +153,31 @@ def calculate_distance_km(
     value = min(1.0, max(0.0, value))
 
     return 2 * earth_radius_km * math.asin(math.sqrt(value))
+
+
+
+@driver_rides_router.get(
+    "/current",
+    response_model=RideResponse | None,
+)
+async def get_current_driver_ride(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    driver = await get_driver_for_read(current_user, db)
+
+    result = await db.execute(
+        select(Ride)
+        .where(
+            Ride.driver_id == driver.id,
+            Ride.status.in_(ACTIVE_RIDE_STATUSES),
+        )
+        .order_by(Ride.updated_at.desc())
+        .limit(1)
+    )
+
+    return result.scalar_one_or_none()
+
 
 
 @driver_router.post("/online", response_model=DriverOnlineResponse)
@@ -530,3 +588,43 @@ async def complete_ride(
         "completed",
         db,
     )
+
+
+
+@driver_rides_router.get(
+    "",
+    response_model=DriverRideHistoryResponse,
+)
+async def get_driver_ride_history(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    driver = await get_driver_for_read(current_user, db)
+
+    total_result = await db.execute(
+        select(func.count(Ride.id)).where(
+            Ride.driver_id == driver.id
+        )
+    )
+    total = total_result.scalar_one()
+
+    result = await db.execute(
+        select(Ride)
+        .where(Ride.driver_id == driver.id)
+        .order_by(Ride.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+
+    rides = result.scalars().all()
+
+    return DriverRideHistoryResponse(
+        items=rides,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=math.ceil(total / page_size) if total else 0,
+    )
+

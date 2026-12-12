@@ -92,6 +92,69 @@ async def register_driver(
     )
 
 
+async def get_driver_profile(
+    current_user: User,
+    db: AsyncSession,
+) -> Driver:
+    if current_user.role != "driver":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only driver accounts can access this endpoint.",
+        )
+
+    result = await db.execute(
+        select(Driver).where(Driver.user_id == current_user.id)
+    )
+    driver = result.scalar_one_or_none()
+
+    if driver is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Driver profile not found.",
+        )
+
+    return driver
+
+
+@router.get("/me", response_model=DriverResponse)
+async def get_my_driver_profile(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await get_driver_profile(current_user, db)
+
+
+@router.get("/me/documents", response_model=list[DriverDocumentResponse])
+async def get_my_driver_documents(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    driver = await get_driver_profile(current_user, db)
+
+    result = await db.execute(
+        select(DriverDocument)
+        .where(DriverDocument.driver_id == driver.id)
+        .order_by(DriverDocument.uploaded_at.desc())
+    )
+
+    return result.scalars().all()
+
+
+@router.get("/me/vehicles", response_model=list[VehicleResponse])
+async def get_my_vehicles(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    driver = await get_driver_profile(current_user, db)
+
+    result = await db.execute(
+        select(Vehicle)
+        .where(Vehicle.driver_id == driver.id)
+        .order_by(Vehicle.created_at.desc())
+    )
+
+    return result.scalars().all()
+
 
 @router.post(
     "/me/documents",
@@ -236,3 +299,5 @@ async def register_vehicle(
         )
 
     return vehicle
+
+

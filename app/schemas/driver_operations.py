@@ -3,6 +3,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.ride import RideResponse
+
 
 class DriverLocationRequest(BaseModel):
     latitude: float = Field(ge=-90, le=90)
@@ -39,3 +41,11 @@ class AvailableRideResponse(BaseModel):
     distance_from_driver_km: float
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class DriverRideHistoryResponse(BaseModel):
+    items: list[RideResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
