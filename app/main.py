@@ -30,6 +30,8 @@ app = FastAPI(
     version="1.0.0",
     description="Backend API for our ride-hailing application.",
     lifespan=lifespan,
+    root_path="/taxi",
+
 )
 
 app.include_router(auth_router, prefix="/api/v1")
