@@ -28,6 +28,8 @@ class DriverOnlineResponse(BaseModel):
 
 class AvailableRideResponse(BaseModel):
     id: int
+    customer_name: str
+    customer_average_rating: float | None = None
     category_id: int
     pickup_address: str
     pickup_latitude: float

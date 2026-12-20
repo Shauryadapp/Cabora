@@ -10,6 +10,7 @@ from app.database import get_db
 from app.models.driver import Driver
 from app.models.driver_location import DriverLocation
 from app.models.ride import Ride
+from app.models.rating import Rating
 from app.models.user import User
 from app.models.vehicle import Vehicle
 from app.routers.auth import get_current_user
@@ -326,8 +327,20 @@ async def get_available_rides(
             detail="Update your location before searching for rides.",
         )
 
+    customer_average_rating = (
+        select(func.avg(Rating.rating))
+        .where(Rating.rated_user_id == Ride.customer_id)
+        .correlate(Ride)
+        .scalar_subquery()
+    )
+
     ride_result = await db.execute(
-        select(Ride)
+        select(
+            Ride,
+            User.full_name,
+            customer_average_rating.label("customer_average_rating"),
+        )
+        .join(User, User.id == Ride.customer_id)
         .where(
             Ride.status == "searching",
             Ride.category_id == vehicle.category_id,
@@ -337,10 +350,10 @@ async def get_available_rides(
         .limit(500)
     )
 
-    rides = ride_result.scalars().all()
+    ride_rows = ride_result.all()
     nearby_rides = []
 
-    for ride in rides:
+    for ride, customer_name, average_rating in ride_rows:
         distance = calculate_distance_km(
             location.latitude,
             location.longitude,
@@ -352,6 +365,12 @@ async def get_available_rides(
             nearby_rides.append(
                 AvailableRideResponse(
                     id=ride.id,
+                    customer_name=customer_name,
+                    customer_average_rating=(
+                        round(float(average_rating), 2)
+                        if average_rating is not None
+                        else None
+                    ),
                     category_id=ride.category_id,
                     pickup_address=ride.pickup_address,
                     pickup_latitude=ride.pickup_latitude,
