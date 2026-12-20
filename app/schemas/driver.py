@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class DriverRegisterRequest(BaseModel):
@@ -55,8 +55,33 @@ class DriverResponse(BaseModel):
     license_number: str
     approval_status: str
     is_online: bool
+    residential_address: str | None = None
+    work_address: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class DriverAddressesUpdateRequest(BaseModel):
+    residential_address: str | None = Field(default=None, max_length=500)
+    work_address: str | None = Field(default=None, max_length=500)
+
+    @field_validator("residential_address", "work_address")
+    @classmethod
+    def clean_address(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+
+        value = value.strip()
+        return value or None
+
+    @model_validator(mode="after")
+    def require_at_least_one_address(self):
+        if not self.model_fields_set.intersection(
+            {"residential_address", "work_address"}
+        ):
+            raise ValueError("Provide at least one address to update.")
+
+        return self    
 
 
 class DriverRegistrationResponse(BaseModel):

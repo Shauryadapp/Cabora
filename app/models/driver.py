@@ -53,6 +53,16 @@ class Driver(Base):
         nullable=False,
     )
 
+    residential_address: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+
+    work_address: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utc_now,

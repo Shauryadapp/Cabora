@@ -10,6 +10,8 @@ from app.schemas.driver import (
     DriverRegisterRequest,
     DriverRegistrationResponse,
     DriverResponse,
+    DriverDocumentResponse,
+    DriverAddressesUpdateRequest,
 )
 
 
@@ -20,7 +22,6 @@ from sqlalchemy import select
 
 from app.models.driver_document import DriverDocument
 from app.services.document_upload import save_driver_document
-from app.schemas.driver import DriverDocumentResponse
 from app.routers.auth import get_current_user
 
 
@@ -122,6 +123,25 @@ async def get_my_driver_profile(
     db: AsyncSession = Depends(get_db),
 ):
     return await get_driver_profile(current_user, db)
+
+
+@router.patch("/me/addresses", response_model=DriverResponse)
+async def update_my_driver_addresses(
+    data: DriverAddressesUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    driver = await get_driver_profile(current_user, db)
+
+    updates = data.model_dump(exclude_unset=True)
+
+    for field, value in updates.items():
+        setattr(driver, field, value)
+
+    await db.commit()
+    await db.refresh(driver)
+
+    return driver
 
 
 @router.get("/me/documents", response_model=list[DriverDocumentResponse])
