@@ -1,14 +1,17 @@
+
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from fastapi import BackgroundTasks
-
 
 from app.database import get_db
+from app.models.driver import Driver
+from app.models.driver_location import DriverLocation
+from app.models.rating import Rating
 from app.models.ride import Ride
 from app.models.user import User
+from app.models.vehicle import Vehicle
 from app.models.vehicle_category import VehicleCategory
 from app.routers.auth import get_current_user
 from app.schemas.ride import (
@@ -17,12 +20,13 @@ from app.schemas.ride import (
     RideCancelRequest,
     RideCreateRequest,
     RideResponse,
+    RideTrackingDriver,
+    RideTrackingLocation,
+    RideTrackingPickup,
+    RideTrackingResponse,
+    RideTrackingVehicle,
 )
 from app.services.realtime import ride_connection_manager
-
-from app.models.driver import Driver
-from app.models.driver_location import DriverLocation
-from app.models.vehicle import Vehicle
 from app.services.ride_dispatch import dispatch_ride_request
 
 router = APIRouter(prefix="/rides", tags=["Rides"])
@@ -144,7 +148,7 @@ async def create_ride(
     db.add(ride)
     await db.commit()
     await db.refresh(ride)
-    
+
     background_tasks.add_task(dispatch_ride_request, ride.id)
 
     return ride
@@ -186,7 +190,10 @@ async def get_my_rides(
     return result.scalars().all()
 
 
-@router.get("/{ride_id}/tracking")
+@router.get(
+    "/{ride_id}/tracking",
+    response_model=RideTrackingResponse,
+)
 async def get_ride_tracking(
     ride_id: int,
     current_user: User = Depends(get_current_user),
@@ -208,9 +215,9 @@ async def get_ride_tracking(
             detail="Ride not found.",
         )
 
-    driver_data = None
-    vehicle_data = None
-    location_data = None
+    driver_data: RideTrackingDriver | None = None
+    vehicle_data: RideTrackingVehicle | None = None
+    location_data: RideTrackingLocation | None = None
 
     if ride.driver_id is not None:
         driver_result = await db.execute(
@@ -229,11 +236,22 @@ async def get_ride_tracking(
             driver_user = driver_user_result.scalar_one_or_none()
 
             if driver_user is not None:
-                driver_data = {
-                    "driver_id": driver.id,
-                    "name": driver_user.full_name,
-                    "phone": driver_user.phone,
-                }
+                average_rating_result = await db.execute(
+                    select(func.avg(Rating.rating)).where(
+                        Rating.rated_user_id == driver.user_id
+                    )
+                )
+                average_rating = average_rating_result.scalar_one()
+
+                driver_data = RideTrackingDriver(
+                    driver_id=driver.id,
+                    name=driver_user.full_name,
+                    average_rating=(
+                        round(float(average_rating), 2)
+                        if average_rating is not None
+                        else None
+                    ),
+                )
 
         if ride.vehicle_id is not None:
             vehicle_result = await db.execute(
@@ -244,13 +262,25 @@ async def get_ride_tracking(
             vehicle = vehicle_result.scalar_one_or_none()
 
             if vehicle is not None:
-                vehicle_data = {
-                    "vehicle_id": vehicle.id,
-                    "registration_number": vehicle.registration_number,
-                    "make": vehicle.make,
-                    "model": vehicle.model,
-                    "color": vehicle.color,
-                }
+                category_result = await db.execute(
+                    select(VehicleCategory).where(
+                        VehicleCategory.id == vehicle.category_id
+                    )
+                )
+                category = category_result.scalar_one_or_none()
+
+                vehicle_data = RideTrackingVehicle(
+                    vehicle_id=vehicle.id,
+                    registration_number=vehicle.registration_number,
+                    make=vehicle.make,
+                    model=vehicle.model,
+                    color=vehicle.color,
+                    category=(
+                        category.name
+                        if category is not None
+                        else None
+                    ),
+                )
 
         location_result = await db.execute(
             select(DriverLocation).where(
@@ -260,31 +290,30 @@ async def get_ride_tracking(
         location = location_result.scalar_one_or_none()
 
         if location is not None:
-            location_data = {
-                "latitude": location.latitude,
-                "longitude": location.longitude,
-                "updated_at": location.updated_at,
-            }
+            location_data = RideTrackingLocation(
+                latitude=location.latitude,
+                longitude=location.longitude,
+                updated_at=location.updated_at,
+            )
 
-    return {
-        "ride_id": ride.id,
-        "status": ride.status,
-        "pickup": {
-            "address": ride.pickup_address,
-            "latitude": ride.pickup_latitude,
-            "longitude": ride.pickup_longitude,
-        },
-        "dropoff": {
-            "address": ride.dropoff_address,
-            "latitude": ride.dropoff_latitude,
-            "longitude": ride.dropoff_longitude,
-        },
-        "driver": driver_data,
-        "vehicle": vehicle_data,
-        "driver_location": location_data,
-        "updated_at": ride.updated_at,
-    }
-
+    return RideTrackingResponse(
+        ride_id=ride.id,
+        status=ride.status,
+        pickup=RideTrackingPickup(
+            address=ride.pickup_address,
+            latitude=ride.pickup_latitude,
+            longitude=ride.pickup_longitude,
+        ),
+        dropoff=RideTrackingPickup(
+            address=ride.dropoff_address,
+            latitude=ride.dropoff_latitude,
+            longitude=ride.dropoff_longitude,
+        ),
+        driver=driver_data,
+        vehicle=vehicle_data,
+        driver_location=location_data,
+        updated_at=ride.updated_at,
+    )
 
 
 @router.get("/{ride_id}", response_model=RideResponse)

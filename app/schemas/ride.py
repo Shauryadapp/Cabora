@@ -1,4 +1,3 @@
-
 from datetime import datetime
 from typing import Literal
 
@@ -76,6 +75,44 @@ class RideResponse(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class RideTrackingPickup(BaseModel):
+    address: str
+    latitude: float
+    longitude: float
+
+
+class RideTrackingDriver(BaseModel):
+    driver_id: int
+    name: str
+    average_rating: float | None = None
+
+
+class RideTrackingVehicle(BaseModel):
+    vehicle_id: int
+    registration_number: str
+    make: str
+    model: str
+    color: str
+    category: str | None = None
+
+
+class RideTrackingLocation(BaseModel):
+    latitude: float
+    longitude: float
+    updated_at: datetime
+
+
+class RideTrackingResponse(BaseModel):
+    ride_id: int
+    status: str
+    pickup: RideTrackingPickup
+    dropoff: RideTrackingPickup
+    driver: RideTrackingDriver | None = None
+    vehicle: RideTrackingVehicle | None = None
+    driver_location: RideTrackingLocation | None = None
+    updated_at: datetime
 
 
 class RideCancelRequest(BaseModel):
