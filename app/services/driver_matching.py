@@ -59,6 +59,7 @@ async def find_nearby_drivers(
     pickup_longitude: float,
     category_id: int,
     radius_km: float = 20.0,
+    excluded_driver_ids: set[int] | None = None,
 ) -> list[dict]:
     """
     Find eligible drivers near a ride's pickup location.
@@ -96,6 +97,11 @@ async def find_nearby_drivers(
             Driver.id.not_in(busy_driver_ids),
         )
     )
+
+    if excluded_driver_ids:
+        query = query.where(
+            Driver.id.not_in(excluded_driver_ids)
+        )
 
     result = await db.execute(query)
     rows = result.all()

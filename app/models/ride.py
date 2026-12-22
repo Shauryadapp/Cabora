@@ -28,6 +28,11 @@ class Ride(Base):
         index=True,
     )
 
+    last_cancelled_driver_id: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
     vehicle_id: Mapped[int | None] = mapped_column(
         ForeignKey("vehicles.id", ondelete="SET NULL"),
         nullable=True,

@@ -17,8 +17,10 @@ from app.services.push_notifications import send_push_notification
 
 logger = logging.getLogger(__name__)
 
-
-async def dispatch_ride_request(ride_id: int) -> None:
+async def dispatch_ride_request(
+    ride_id: int,
+    excluded_driver_ids: set[int] | None = None,
+) -> None:
     async with SessionLocal() as db:
         try:
             ride_result = await db.execute(
@@ -29,14 +31,19 @@ async def dispatch_ride_request(ride_id: int) -> None:
             if ride is None or ride.status != "searching":
                 return
 
+            excluded_ids = set(excluded_driver_ids or set())
+
+            if ride.last_cancelled_driver_id is not None:
+                excluded_ids.add(ride.last_cancelled_driver_id)
+
             nearby_drivers = await find_nearby_drivers(
                 db=db,
                 pickup_latitude=ride.pickup_latitude,
                 pickup_longitude=ride.pickup_longitude,
                 category_id=ride.category_id,
-                radius_km=5.0,
+                radius_km=20.0,
+                excluded_driver_ids=excluded_ids or None,
             )
-
             if not nearby_drivers:
                 logger.info(
                     "No nearby drivers found for ride %s.",
