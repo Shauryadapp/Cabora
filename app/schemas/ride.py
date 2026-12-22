@@ -125,3 +125,13 @@ class RideCancelRequest(BaseModel):
             return None
         value = value.strip()
         return value or None
+
+
+class RidePaymentResponse(BaseModel):
+    ride_id: int
+    ride_status: str
+    payment_method: str
+    payment_status: str
+    estimated_fare: float
+    final_fare: float | None
+    currency: str = "INR"

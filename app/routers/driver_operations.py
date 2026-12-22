@@ -3,7 +3,7 @@ import math
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, update, or_, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -16,12 +16,14 @@ from app.models.vehicle import Vehicle
 from app.routers.auth import get_current_user
 from app.schemas.driver_operations import (
     AvailableRideResponse,
+    DriverEarningsResponse,
     DriverLocationRequest,
     DriverLocationResponse,
     DriverOnlineResponse,
     DriverRideHistoryResponse,
 )
-from app.schemas.ride import RideResponse
+from app.schemas.ride import RideResponse, RideCancelRequest
+from app.services.ride_dispatch import dispatch_ride_request
 from app.services.realtime import ride_connection_manager
 
 
@@ -179,6 +181,92 @@ async def get_current_driver_ride(
 
     return result.scalar_one_or_none()
 
+
+@driver_router.get(
+    "/earnings",
+    response_model=DriverEarningsResponse,
+)
+async def get_driver_earnings(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    driver = await get_driver_for_read(current_user, db)
+
+    now = utc_now()
+    today_start = datetime(
+        now.year, now.month, now.day,
+        tzinfo=timezone.utc,
+    )
+    month_start = datetime(
+        now.year, now.month, 1,
+        tzinfo=timezone.utc,
+    )
+
+    result = await db.execute(
+        select(
+            func.coalesce(func.sum(Ride.final_fare), 0.0),
+            func.count(Ride.id),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            Ride.completed_at >= today_start,
+                            Ride.final_fare,
+                        ),
+                        else_=0.0,
+                    )
+                ),
+                0.0,
+            ),
+            func.sum(
+                case(
+                    (Ride.completed_at >= today_start, 1),
+                    else_=0,
+                )
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            Ride.completed_at >= month_start,
+                            Ride.final_fare,
+                        ),
+                        else_=0.0,
+                    )
+                ),
+                0.0,
+            ),
+            func.sum(
+                case(
+                    (Ride.completed_at >= month_start, 1),
+                    else_=0,
+                )
+            ),
+        ).where(
+            Ride.driver_id == driver.id,
+            Ride.status == "completed",
+            Ride.payment_status == "paid",
+            Ride.completed_at.is_not(None),
+        )
+    )
+
+    (
+        total_earnings,
+        total_paid_rides,
+        today_earnings,
+        today_paid_rides,
+        monthly_earnings,
+        monthly_paid_rides,
+    ) = result.one()
+
+    return DriverEarningsResponse(
+        total_earnings=round(float(total_earnings), 2),
+        total_paid_rides=total_paid_rides,
+        today_earnings=round(float(today_earnings), 2),
+        today_paid_rides=today_paid_rides,
+        monthly_earnings=round(float(monthly_earnings), 2),
+        monthly_paid_rides=monthly_paid_rides,
+    )
 
 
 @driver_router.post("/online", response_model=DriverOnlineResponse)
@@ -345,6 +433,10 @@ async def get_available_rides(
             Ride.status == "searching",
             Ride.category_id == vehicle.category_id,
             Ride.driver_id.is_(None),
+            or_(
+                 Ride.last_cancelled_driver_id.is_(None),
+                 Ride.last_cancelled_driver_id != driver.id,
+            ),
         )
         .order_by(Ride.created_at.asc())
         .limit(500)
@@ -548,6 +640,73 @@ async def update_assigned_ride(
 
     return ride
 
+@driver_rides_router.post(
+    "/{ride_id}/cancel",
+    response_model=RideResponse,
+)
+async def cancel_assigned_ride(
+    ride_id: int,
+    data: RideCancelRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    driver = await get_driver(current_user, db)
+
+    result = await db.execute(
+        update(Ride)
+        .where(
+            Ride.id == ride_id,
+            Ride.driver_id == driver.id,
+            Ride.status.in_({"accepted", "driver_arrived"}),
+        )
+        .values(
+            driver_id=None,
+            vehicle_id=None,
+            status="searching",
+            cancellation_reason=data.reason,
+            last_cancelled_driver_id=driver.id,
+            accepted_at=None,
+            updated_at=utc_now(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+    if result.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Ride cannot be cancelled. "
+                "It may not be assigned to you or may already have started."
+            ),
+        )
+
+    await db.commit()
+
+    ride_result = await db.execute(
+        select(Ride).where(Ride.id == ride_id)
+    )
+    ride = ride_result.scalar_one()
+
+    await ride_connection_manager.broadcast(
+        ride_id,
+        {
+            "event": "ride.reassigned",
+            "ride_id": ride.id,
+            "status": ride.status,
+            "customer_id": ride.customer_id,
+            "driver_id": None,
+            "previous_driver_id": driver.id,
+            "cancellation_reason": data.reason,
+        },
+    )
+
+    await dispatch_ride_request(
+        ride_id,
+        excluded_driver_ids={driver.id},
+    )
+
+    return ride
 
 @driver_rides_router.post(
     "/{ride_id}/arrive",
@@ -608,6 +767,80 @@ async def complete_ride(
         db,
     )
 
+
+
+@driver_rides_router.post(
+    "/{ride_id}/cash-payment/confirm",
+    response_model=RideResponse,
+)
+async def confirm_cash_payment(
+    ride_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    driver = await get_driver(current_user, db)
+
+    result = await db.execute(
+        update(Ride)
+        .where(
+            Ride.id == ride_id,
+            Ride.driver_id == driver.id,
+            Ride.status == "completed",
+            Ride.payment_method == "cash",
+            Ride.payment_status == "pending",
+        )
+        .values(
+            payment_status="paid",
+            updated_at=utc_now(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+    if result.rowcount != 1:
+        await db.rollback()
+
+        ride_result = await db.execute(
+            select(Ride).where(
+                Ride.id == ride_id,
+                Ride.driver_id == driver.id,
+            )
+        )
+        ride = ride_result.scalar_one_or_none()
+
+        if ride is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Ride not found.",
+            )
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Cash payment cannot be confirmed. "
+                "The ride must be completed, use cash, "
+                "and have a pending payment."
+            ),
+        )
+
+    await db.commit()
+
+    ride_result = await db.execute(
+        select(Ride).where(Ride.id == ride_id)
+    )
+    ride = ride_result.scalar_one()
+
+    await ride_connection_manager.broadcast(
+        ride_id,
+        {
+            "event": "ride.payment_updated",
+            "ride_id": ride.id,
+            "payment_method": ride.payment_method,
+            "payment_status": ride.payment_status,
+            "final_fare": ride.final_fare,
+        },
+    )
+
+    return ride
 
 
 @driver_rides_router.get(

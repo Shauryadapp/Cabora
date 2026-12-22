@@ -51,3 +51,12 @@ class DriverRideHistoryResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+class DriverEarningsResponse(BaseModel):
+    total_earnings: float
+    total_paid_rides: int
+    today_earnings: float
+    today_paid_rides: int
+    monthly_earnings: float
+    monthly_paid_rides: int

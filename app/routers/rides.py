@@ -19,6 +19,7 @@ from app.schemas.ride import (
     FareEstimateResponse,
     RideCancelRequest,
     RideCreateRequest,
+    RidePaymentResponse,
     RideResponse,
     RideTrackingDriver,
     RideTrackingLocation,
@@ -315,6 +316,41 @@ async def get_ride_tracking(
         updated_at=ride.updated_at,
     )
 
+
+@router.get(
+    "/{ride_id}/payment",
+    response_model=RidePaymentResponse,
+)
+async def get_ride_payment(
+    ride_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    require_customer(current_user)
+
+    result = await db.execute(
+        select(Ride).where(
+            Ride.id == ride_id,
+            Ride.customer_id == current_user.id,
+        )
+    )
+
+    ride = result.scalar_one_or_none()
+
+    if ride is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Ride not found.",
+        )
+
+    return RidePaymentResponse(
+        ride_id=ride.id,
+        ride_status=ride.status,
+        payment_method=ride.payment_method,
+        payment_status=ride.payment_status,
+        estimated_fare=ride.estimated_fare,
+        final_fare=ride.final_fare,
+    )
 
 @router.get("/{ride_id}", response_model=RideResponse)
 async def get_ride(
