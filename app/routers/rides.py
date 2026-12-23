@@ -121,6 +121,24 @@ async def create_ride(
 ):
     require_customer(current_user)
 
+    active_ride_result = await db.execute(
+    select(Ride.id).where(
+        Ride.customer_id == current_user.id,
+        Ride.status.in_([
+            "searching",
+            "accepted",
+            "driver_arrived",
+            "started",
+        ]),
+    ).limit(1)
+)
+
+    if active_ride_result.scalar_one_or_none() is not None:
+        raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="You already have an active ride. Please complete or cancel it before booking another ride.",
+    )
+
     category = await get_active_category(data.category_id, db)
 
     _, _, _, total = calculate_fare(
