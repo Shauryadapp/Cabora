@@ -9,6 +9,7 @@ from app.models.ride import Ride
 from app.models.driver_location import DriverLocation
 from app.models.device_token import DeviceToken
 from app.models.rating import Rating
+from app.models.notification import Notification
 
 __all__ = [
     "User",
@@ -21,4 +22,5 @@ __all__ = [
     "DriverLocation",
     "DeviceToken",
     "Rating",
+    "Notification",
 ]

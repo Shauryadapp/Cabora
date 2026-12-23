@@ -1,19 +1,27 @@
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from firebase_admin import messaging
 from firebase_admin.exceptions import FirebaseError
-from sqlalchemy import select
+from sqlalchemy import select, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+
 from app.models.device_token import DeviceToken
 from app.models.user import User
+from app.models.notification import Notification
+
 from app.routers.auth import get_current_user
+
 from app.schemas.notification import (
     DeviceTokenRegisterRequest,
     DeviceTokenResponse,
+    NotificationListResponse,
+    NotificationReadResponse,
+    NotificationReadAllResponse,
+    NotificationResponse,
 )
 from app.services.firebase import initialize_firebase
 from app.services.push_notifications import send_push_notification
@@ -165,3 +173,113 @@ async def test_push_notification(
         "tokens_deactivated": tokens_deactivated,
         "results": results,
     }
+
+
+@router.get(
+    "",
+    response_model=NotificationListResponse,
+)
+async def get_notifications(
+    unread_only: bool = False,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    filters = [Notification.user_id == current_user.id]
+
+    if unread_only:
+        filters.append(Notification.is_read.is_(False))
+
+    total_result = await db.execute(
+        select(func.count(Notification.id)).where(*filters)
+    )
+    total = total_result.scalar_one()
+
+    unread_result = await db.execute(
+        select(func.count(Notification.id)).where(
+            Notification.user_id == current_user.id,
+            Notification.is_read.is_(False),
+        )
+    )
+    unread_count = unread_result.scalar_one()
+
+    result = await db.execute(
+        select(Notification)
+        .where(*filters)
+        .order_by(Notification.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+
+    notifications = result.scalars().all()
+
+    return NotificationListResponse(
+        notifications=notifications,
+        total=total,
+        unread_count=unread_count,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.patch(
+    "/read-all",
+    response_model=NotificationReadAllResponse,
+)
+async def mark_all_notifications_read(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        update(Notification)
+        .where(
+            Notification.user_id == current_user.id,
+            Notification.is_read.is_(False),
+        )
+        .values(is_read=True)
+    )
+
+    await db.commit()
+
+    updated_count = result.rowcount or 0
+
+    return NotificationReadAllResponse(
+        message="All notifications marked as read.",
+        updated_count=updated_count,
+    )
+
+
+@router.patch(
+    "/{notification_id}/read",
+    response_model=NotificationReadResponse,
+)
+async def mark_notification_read(
+    notification_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Notification).where(
+            Notification.id == notification_id,
+            Notification.user_id == current_user.id,
+        )
+    )
+
+    notification = result.scalar_one_or_none()
+
+    if notification is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Notification not found.",
+        )
+
+    notification.is_read = True
+
+    await db.commit()
+
+    return NotificationReadResponse(
+        message="Notification marked as read.",
+        notification_id=notification.id,
+        is_read=notification.is_read,
+    )
