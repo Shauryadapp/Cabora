@@ -1,7 +1,11 @@
 
 import asyncio
+import logging
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import WebSocket
+
+
+logger = logging.getLogger(__name__)
 
 
 class RideConnectionManager:
@@ -36,7 +40,11 @@ class RideConnectionManager:
         for websocket in clients:
             try:
                 await websocket.send_json(event)
-            except (WebSocketDisconnect, RuntimeError):
+            except Exception:
+                logger.exception(
+                    "WebSocket broadcast failed for ride_id=%s",
+                    ride_id,
+                )
                 disconnected.append(websocket)
 
         for websocket in disconnected:

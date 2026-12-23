@@ -1,4 +1,6 @@
 
+import logging
+
 import jwt
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
@@ -11,6 +13,8 @@ from app.models.ride import Ride
 from app.models.user import User
 from app.services.realtime import ride_connection_manager
 
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Real-time"])
 
@@ -28,7 +32,17 @@ async def ride_websocket(
             await websocket.close(code=1008)
             return
 
-        user_id = int(payload["sub"])
+        subject = payload.get("sub")
+
+        if not isinstance(subject, (str, int)) or isinstance(subject, bool):
+            await websocket.close(code=1008)
+            return
+
+        user_id = int(subject)
+
+        if user_id <= 0:
+            await websocket.close(code=1008)
+            return
 
     except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
         await websocket.close(code=1008)
@@ -62,12 +76,10 @@ async def ride_websocket(
                 authorized = True
 
         if not authorized:
-            print(
-                "WS AUTH FAILED:",
-                "user_id =", user.id,
-                "role =", user.role,
-                "ride_customer_id =", ride.customer_id,
-                "ride_driver_id =", ride.driver_id,
+            logger.warning(
+                "WebSocket authorization failed for user_id=%s ride_id=%s",
+                user.id,
+                ride_id,
             )
             await websocket.close(code=1008)
             return
