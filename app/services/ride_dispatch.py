@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.database import SessionLocal
 from app.models.device_token import DeviceToken
 from app.models.driver import Driver
+from app.models.notification import Notification
 from app.models.ride import Ride
 from app.services.driver_matching import find_nearby_drivers
 from app.services.firebase import initialize_firebase
@@ -16,6 +17,7 @@ from app.services.push_notifications import send_push_notification
 
 
 logger = logging.getLogger(__name__)
+
 
 async def dispatch_ride_request(
     ride_id: int,
@@ -44,6 +46,7 @@ async def dispatch_ride_request(
                 radius_km=20.0,
                 excluded_driver_ids=excluded_ids or None,
             )
+
             if not nearby_drivers:
                 logger.info(
                     "No nearby drivers found for ride %s.",
@@ -66,7 +69,40 @@ async def dispatch_ride_request(
                 for driver_id, user_id in driver_result.all()
             }
 
-            user_ids = list(set(driver_users.values()))
+            user_driver_map = {
+                user_id: driver_id
+                for driver_id, user_id in driver_users.items()
+            }
+
+            title = "New Ride Request"
+            body = (
+                f"A new ride request is available. "
+                f"Pickup: {ride.pickup_address}"
+            )
+
+            notifications = [
+                Notification(
+                    user_id=user_id,
+                    title=title,
+                    body=body,
+                    data={
+                        "event": "ride.request",
+                        "ride_id": str(ride.id),
+                        "driver_id": str(driver_id),
+                    },
+                )
+                for driver_id, user_id in driver_users.items()
+            ]
+
+            db.add_all(notifications)
+            await db.commit()
+
+            logger.info(
+                "Persistent ride notifications created for %s drivers.",
+                len(notifications),
+            )
+
+            user_ids = list(user_driver_map.keys())
 
             token_result = await db.execute(
                 select(DeviceToken).where(
@@ -79,17 +115,13 @@ async def dispatch_ride_request(
 
             if not device_tokens:
                 logger.info(
-                    "No active device tokens found for ride %s.",
+                    "No active device tokens found for ride %s. "
+                    "Persistent notifications were saved.",
                     ride_id,
                 )
                 return
 
             initialize_firebase()
-
-            user_driver_map = {
-                user_id: driver_id
-                for driver_id, user_id in driver_users.items()
-            }
 
             sent_count = 0
             failed_count = 0
@@ -105,11 +137,8 @@ async def dispatch_ride_request(
                     await asyncio.to_thread(
                         send_push_notification,
                         token=device.token,
-                        title="New Ride Request",
-                        body=(
-                            f"A new ride request is available. "
-                            f"Pickup: {ride.pickup_address}"
-                        ),
+                        title=title,
+                        body=body,
                         data={
                             "event": "ride.request",
                             "ride_id": str(ride.id),
@@ -151,6 +180,7 @@ async def dispatch_ride_request(
             )
 
         except Exception:
+            await db.rollback()
             logger.exception(
                 "Ride dispatch failed for ride %s.",
                 ride_id,

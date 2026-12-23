@@ -25,6 +25,7 @@ from app.schemas.driver_operations import (
 from app.schemas.ride import RideResponse, RideCancelRequest
 from app.services.ride_dispatch import dispatch_ride_request
 from app.services.realtime import ride_connection_manager
+from app.services.notification_service import create_notification
 
 
 driver_router = APIRouter(
@@ -577,6 +578,18 @@ async def accept_ride(
         },
     )
 
+    await create_notification(
+    db=db,
+    user_id=ride.customer_id,
+    title="Driver Assigned",
+    body="A driver has accepted your ride request.",
+    data={
+        "event": "ride.accepted",
+        "ride_id": str(ride.id),
+        "driver_id": str(driver.id),
+      },
+    )
+
     return ride
 
 
@@ -638,6 +651,35 @@ async def update_assigned_ride(
         },
     )
 
+    notification_details = {
+    "driver_arrived": (
+        "Driver Arrived",
+        "Your driver has arrived at the pickup location.",
+    ),
+    "started": (
+        "Ride Started",
+        "Your ride has started. Enjoy your journey!",
+    ),
+    "completed": (
+        "Ride Completed",
+        "Your ride has been completed.",
+    ),
+}
+
+    title, body = notification_details[new_status]
+
+    await create_notification(
+        db=db,
+        user_id=ride.customer_id,
+        title=title,
+        body=body,
+        data={
+        "event": event_names[new_status],
+        "ride_id": str(ride.id),
+        "driver_id": str(driver_id),
+       },
+   )
+
     return ride
 
 @driver_rides_router.post(
@@ -698,6 +740,18 @@ async def cancel_assigned_ride(
             "driver_id": None,
             "previous_driver_id": driver.id,
             "cancellation_reason": data.reason,
+        },
+    )
+
+    await create_notification(
+        db=db,
+        user_id=ride.customer_id,
+        title="Driver Cancelled",
+        body="Your driver cancelled the ride. We are finding another driver.",
+        data={
+        "event": "ride.reassigned",
+        "ride_id": str(ride.id),
+        "previous_driver_id": str(driver.id),
         },
     )
 
