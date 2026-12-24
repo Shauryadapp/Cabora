@@ -13,6 +13,9 @@ class settings(BaseSettings):
     jwt_secret_key: str
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
