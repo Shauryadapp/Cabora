@@ -135,3 +135,33 @@ class RidePaymentResponse(BaseModel):
     estimated_fare: float
     final_fare: float | None
     currency: str = "INR"
+
+
+
+class RideMessageCreate(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("message")
+    @classmethod
+    def clean_message(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Message cannot be empty.")
+        return value
+
+
+class RideMessageResponse(BaseModel):
+    id: int
+    ride_id: int
+    sender_id: int
+    message: str
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class RideMessageListResponse(BaseModel):
+    items: list[RideMessageResponse]
+    total: int
+    limit: int
+    offset: int

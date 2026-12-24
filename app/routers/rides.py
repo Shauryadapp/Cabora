@@ -13,7 +13,10 @@ from app.models.ride import Ride
 from app.models.user import User
 from app.models.vehicle import Vehicle
 from app.models.vehicle_category import VehicleCategory
+from app.models.ride_message import RideMessage
+
 from app.routers.auth import get_current_user
+
 from app.schemas.ride import (
     FareEstimateRequest,
     FareEstimateResponse,
@@ -26,7 +29,11 @@ from app.schemas.ride import (
     RideTrackingPickup,
     RideTrackingResponse,
     RideTrackingVehicle,
+    RideMessageCreate,
+    RideMessageListResponse,
+    RideMessageResponse,
 )
+
 from app.services.realtime import ride_connection_manager
 from app.services.ride_dispatch import dispatch_ride_request
 
@@ -80,6 +87,42 @@ def require_customer(user: User) -> None:
         )
 
 
+async def get_authorized_ride(
+    ride_id: int,
+    current_user: User,
+    db: AsyncSession,
+) -> Ride:
+    result = await db.execute(
+        select(Ride).where(Ride.id == ride_id)
+    )
+    ride = result.scalar_one_or_none()
+
+    if ride is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Ride not found.",
+        )
+
+    is_participant = ride.customer_id == current_user.id
+
+    if not is_participant and current_user.role == "driver":
+        driver_result = await db.execute(
+            select(Driver.id).where(
+                Driver.user_id == current_user.id,
+                Driver.id == ride.driver_id,
+            )
+        )
+        is_participant = driver_result.scalar_one_or_none() is not None
+
+    if not is_participant:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Ride not found.",
+        )
+
+    return ride
+
+
 @router.post("/fare-estimate", response_model=FareEstimateResponse)
 async def estimate_fare(
     data: FareEstimateRequest,
@@ -122,22 +165,24 @@ async def create_ride(
     require_customer(current_user)
 
     active_ride_result = await db.execute(
-    select(Ride.id).where(
-        Ride.customer_id == current_user.id,
-        Ride.status.in_([
-            "searching",
-            "accepted",
-            "driver_arrived",
-            "started",
-        ]),
-    ).limit(1)
-)
+        select(Ride.id)
+        .where(
+            Ride.customer_id == current_user.id,
+            Ride.status.in_([
+                "searching",
+                "accepted",
+                "driver_arrived",
+                "started",
+            ]),
+        )
+        .limit(1)
+    )
 
     if active_ride_result.scalar_one_or_none() is not None:
         raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail="You already have an active ride. Please complete or cancel it before booking another ride.",
-    )
+        )
 
     category = await get_active_category(data.category_id, db)
 
@@ -443,3 +488,98 @@ async def cancel_ride(
     )
 
     return ride
+
+
+@router.post(
+    "/{ride_id}/messages",
+    response_model=RideMessageResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def send_ride_message(
+    ride_id: int,
+    data: RideMessageCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    ride = await get_authorized_ride(
+        ride_id,
+        current_user,
+        db,
+    )
+
+    if ride.status not in {"accepted", "driver_arrived", "started"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Messages can only be sent during an active assigned ride.",
+        )
+
+    message = RideMessage(
+        ride_id=ride.id,
+        sender_id=current_user.id,
+        message=data.message,
+    )
+
+    db.add(message)
+    await db.commit()
+    await db.refresh(message)
+
+    await ride_connection_manager.broadcast(
+        ride.id,
+        {
+            "event": "ride.message",
+            "ride_id": ride.id,
+            "message": {
+                "id": message.id,
+                "sender_id": message.sender_id,
+                "message": message.message,
+                "created_at": message.created_at.isoformat(),
+            },
+        },
+    )
+
+    return message
+
+
+@router.get(
+    "/{ride_id}/messages",
+    response_model=RideMessageListResponse,
+)
+async def get_ride_messages(
+    ride_id: int,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    ride = await get_authorized_ride(
+        ride_id,
+        current_user,
+        db,
+    )
+
+    total_result = await db.execute(
+        select(func.count(RideMessage.id)).where(
+            RideMessage.ride_id == ride.id
+        )
+    )
+    total = total_result.scalar_one()
+
+    result = await db.execute(
+        select(RideMessage)
+        .where(RideMessage.ride_id == ride.id)
+        .order_by(
+            RideMessage.created_at.asc(),
+            RideMessage.id.asc(),
+        )
+        .offset(offset)
+        .limit(limit)
+    )
+
+    messages = result.scalars().all()
+
+    return RideMessageListResponse(
+        items=messages,
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
